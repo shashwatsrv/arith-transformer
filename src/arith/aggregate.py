@@ -110,7 +110,7 @@ def summarize(root: str | Path, train_acc: float = 0.99) -> tuple[list[dict[str,
     for r in runs:
         m = r["metrics"]
         row = {"group": r["group"], "seed": m["seed"], **{k: r["config"][k] for k in vary}}
-        row |= {"steps_to_target": m["steps_to_target_val_acc"], "steps_to_train_acc": r["train_step"], "grokking_delay": r["delay"]}
+        row |= {"steps_to_target": m["steps_to_target_val_acc"], "steps_to_memorize": r["train_step"], "grokking_delay": r["delay"]}
         row |= {"n_params": m["n_params"], "train_time_s": m["train_time_s"]}
         for s in set_names:
             if s in m["final"]:
@@ -131,7 +131,7 @@ def summarize(root: str | Path, train_acc: float = 0.99) -> tuple[list[dict[str,
         row["train_acc_threshold"] = train_acc
         train_steps = [r["train_step"] for r in rs if r["train_step"] is not None]
         delays = [r["delay"] for r in rs if r["delay"] is not None]
-        row["steps_to_train_acc_mean"], row["steps_to_train_acc_std"] = mean_std(train_steps)
+        row["steps_to_memorize_mean"], row["steps_to_memorize_std"] = mean_std(train_steps)
         row["n_train_reached"] = len(train_steps)
         row["grokking_delay_mean"], row["grokking_delay_std"] = mean_std(delays)
         row["n_delay"] = len(delays)
@@ -162,7 +162,7 @@ def format_table(summary: list[dict[str, Any]], vary: list[str]) -> str:
         cells = [str(r[k]) for k in vary] or [r["group"]]
         steps = _pm(r["steps_to_target_mean"], r["steps_to_target_std"], digits=0)
         cells += [str(r["n_seeds"]), f"{steps} ({r['n_reached']}/{r['n_seeds']})"]
-        train = _pm(r["steps_to_train_acc_mean"], r["steps_to_train_acc_std"], digits=0)
+        train = _pm(r["steps_to_memorize_mean"], r["steps_to_memorize_std"], digits=0)
         delay = _pm(r["grokking_delay_mean"], r["grokking_delay_std"], digits=0)
         cells += [f"{train} ({r['n_train_reached']}/{r['n_seeds']})", f"{delay} ({r['n_delay']}/{r['n_seeds']})"]
         cells += [_pm(r[f"{s}_acc_mean"], r[f"{s}_acc_std"], scale=100) for s in set_names]

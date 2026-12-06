@@ -234,18 +234,21 @@ def test_memorization_step_and_grokking_delay(tmp_path):
     fake_run(tmp_path, "g", 2, 0.0, None, 0.1, {100: 1.0})  # memorized, never generalized
     summary, per_seed, _ = summarize(tmp_path)
     (row,) = summary
-    assert [r["steps_to_train_acc"] for r in sorted(per_seed, key=lambda r: r["seed"])] == [200, 100, 100]
+    assert [r["steps_to_memorize"] for r in sorted(per_seed, key=lambda r: r["seed"])] == [200, 100, 100]
     assert [r["grokking_delay"] for r in sorted(per_seed, key=lambda r: r["seed"])] == [1000, 1500, None]
-    assert row["n_train_reached"] == 3 and row["steps_to_train_acc_mean"] == pytest.approx(400 / 3)
+    assert row["n_train_reached"] == 3 and row["steps_to_memorize_mean"] == pytest.approx(400 / 3)
     assert row["n_delay"] == 2 and row["grokking_delay_mean"] == 1250
-    assert "1250 ± 354 (2/3)" in format_table(summary, [])
+    table = format_table(summary, [])
+    assert "1250 ± 354 (2/3)" in table
+    # only real eval sets become "<set> acc %" columns (regression: the memorization key once did too)
+    assert [c for c in table.splitlines()[0].split(" | ") if c.endswith("acc %")] == ["val acc %", "test acc %"]
     # a stricter threshold moves the memorization step; no metrics.jsonl gives None
     summary, per_seed, _ = summarize(tmp_path, train_acc=0.999)
-    assert [r["steps_to_train_acc"] for r in sorted(per_seed, key=lambda r: r["seed"])] == [400, None, 100]
+    assert [r["steps_to_memorize"] for r in sorted(per_seed, key=lambda r: r["seed"])] == [400, None, 100]
     fake_run(tmp_path, "h", 0, 0.0, 100, 1.0)
     summary, per_seed, _ = summarize(tmp_path)
     h = next(r for r in per_seed if r["group"] == "h")
-    assert h["steps_to_train_acc"] is None and h["grokking_delay"] is None
+    assert h["steps_to_memorize"] is None and h["grokking_delay"] is None
 
 
 def test_summarize_refuses_mixed_configs(tmp_path):
