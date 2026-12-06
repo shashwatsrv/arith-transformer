@@ -11,6 +11,11 @@ std is the sample standard deviation (n-1). Steps to the target val accuracy is
 averaged over the seeds that reached it, and the table shows how many did
 (e.g. "2/3"), because dropping the seeds that never got there flatters the mean.
 
+Two supporting metrics come from each run's metrics.jsonl (eval points only):
+steps until train accuracy first reaches --train-acc (default 99%, "memorization"),
+and the grokking delay = steps to the val target minus that step, over the seeds
+that reached both.
+
 Writes summary.csv (one row per group) and per_seed.csv (one row per run) next
 to the runs, and prints a Markdown table.
 """
@@ -45,6 +50,19 @@ def mean_std(xs: list[float]) -> tuple[float, float]:
     return statistics.fmean(xs), statistics.stdev(xs) if len(xs) > 1 else math.nan
 
 
+def first_eval_step(run_dir: Path, key: str, threshold: float) -> int | None:
+    """First logged eval step where `key` (e.g. "eval/train_acc") is >= threshold; None if never."""
+    path = run_dir / "metrics.jsonl"
+    if not path.exists():
+        return None
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            row = json.loads(line)
+            if key in row and row[key] >= threshold:
+                return row["step"]
+    return None
+
+
 def load_runs(root: Path) -> list[dict[str, Any]]:
     runs = []
     for mpath in sorted(root.rglob("metrics.json")):
@@ -66,12 +84,16 @@ def varying_keys(configs: list[dict[str, Any]]) -> list[str]:
     return [k for k in keys if len({repr(c.get(k)) for c in configs}) > 1]
 
 
-def summarize(root: str | Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+def summarize(root: str | Path, train_acc: float = 0.99) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
     """Return (one row per group, one row per run, names of the config keys that vary across groups)."""
     root = Path(root)
     runs = load_runs(root)
     if not runs:
         raise FileNotFoundError(f"no metrics.json under {root}")
+    for r in runs:
+        r["train_step"] = first_eval_step(r["run_dir"], "eval/train_acc", train_acc)
+        val_step = r["metrics"]["steps_to_target_val_acc"]
+        r["delay"] = None if val_step is None or r["train_step"] is None else val_step - r["train_step"]
 
     groups: dict[str, list[dict[str, Any]]] = {}
     for r in runs:
@@ -88,7 +110,8 @@ def summarize(root: str | Path) -> tuple[list[dict[str, Any]], list[dict[str, An
     for r in runs:
         m = r["metrics"]
         row = {"group": r["group"], "seed": m["seed"], **{k: r["config"][k] for k in vary}}
-        row |= {"steps_to_target": m["steps_to_target_val_acc"], "n_params": m["n_params"], "train_time_s": m["train_time_s"]}
+        row |= {"steps_to_target": m["steps_to_target_val_acc"], "steps_to_train_acc": r["train_step"], "grokking_delay": r["delay"]}
+        row |= {"n_params": m["n_params"], "train_time_s": m["train_time_s"]}
         for s in set_names:
             if s in m["final"]:
                 row[f"{s}_acc"] = m["final"][s]["acc"]
@@ -105,6 +128,13 @@ def summarize(root: str | Path) -> tuple[list[dict[str, Any]], list[dict[str, An
         row["target_val_acc"] = ms[0]["target_val_acc"]
         row["steps_to_target_mean"], row["steps_to_target_std"] = mean_std(reached)
         row["n_reached"] = len(reached)
+        row["train_acc_threshold"] = train_acc
+        train_steps = [r["train_step"] for r in rs if r["train_step"] is not None]
+        delays = [r["delay"] for r in rs if r["delay"] is not None]
+        row["steps_to_train_acc_mean"], row["steps_to_train_acc_std"] = mean_std(train_steps)
+        row["n_train_reached"] = len(train_steps)
+        row["grokking_delay_mean"], row["grokking_delay_std"] = mean_std(delays)
+        row["n_delay"] = len(delays)
         for s in set_names:
             accs = [m["final"][s]["acc"] for m in ms if s in m["final"]]
             row[f"{s}_acc_mean"], row[f"{s}_acc_std"] = mean_std(accs)
@@ -125,12 +155,16 @@ def format_table(summary: list[dict[str, Any]], vary: list[str]) -> str:
     set_names = [k[: -len("_acc_mean")] for k in summary[0] if k.endswith("_acc_mean")]
     target = summary[0]["target_val_acc"]
     head = [k.split(".")[-1] for k in vary] or ["group"]
-    head += ["seeds", f"steps to {target:.0%} val", *(f"{s} acc %" for s in set_names), "params", "time (s)"]
+    head += ["seeds", f"steps to {target:.0%} val", f"steps to {summary[0]['train_acc_threshold']:.0%} train", "delay (val - train)"]
+    head += [*(f"{s} acc %" for s in set_names), "params", "time (s)"]
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in summary:
         cells = [str(r[k]) for k in vary] or [r["group"]]
         steps = _pm(r["steps_to_target_mean"], r["steps_to_target_std"], digits=0)
         cells += [str(r["n_seeds"]), f"{steps} ({r['n_reached']}/{r['n_seeds']})"]
+        train = _pm(r["steps_to_train_acc_mean"], r["steps_to_train_acc_std"], digits=0)
+        delay = _pm(r["grokking_delay_mean"], r["grokking_delay_std"], digits=0)
+        cells += [f"{train} ({r['n_train_reached']}/{r['n_seeds']})", f"{delay} ({r['n_delay']}/{r['n_seeds']})"]
         cells += [_pm(r[f"{s}_acc_mean"], r[f"{s}_acc_std"], scale=100) for s in set_names]
         cells += [f"{r['n_params']:,}", _pm(r["train_time_s_mean"], r["train_time_s_std"], digits=0)]
         lines.append("| " + " | ".join(cells) + " |")
@@ -148,10 +182,11 @@ def write_csv(rows: list[dict[str, Any]], path: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("root", help="directory to search for runs, e.g. runs/exp3_length_gen")
+    ap.add_argument("--train-acc", type=float, default=0.99, help="train accuracy that counts as memorized (default 0.99)")
     args = ap.parse_args(argv)
 
     root = Path(args.root)
-    summary, per_seed, vary = summarize(root)
+    summary, per_seed, vary = summarize(root, args.train_acc)
     table = format_table(summary, vary)
     few = [r["group"] for r in summary if r["n_seeds"] < 3]
     warning = f"WARNING: fewer than 3 seeds in {len(few)} group(s): {', '.join(few)}. Not reportable yet (CLAUDE.md: 3-5 seeds).\n" if few else ""

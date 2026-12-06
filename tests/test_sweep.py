@@ -180,7 +180,7 @@ def test_subprocess_runner_resumes_partial_run(tmp_path):
 # --- aggregation ------------------------------------------------------------
 
 
-def fake_run(root: Path, group: str, seed: int, wd: float, steps_to_target, test_acc: float):
+def fake_run(root: Path, group: str, seed: int, wd: float, steps_to_target, test_acc: float, train_curve=None):
     d = root / group / f"seed{seed}"
     d.mkdir(parents=True)
     cfg = dict(TINY_BASE, optim=dict(TINY_BASE["optim"], weight_decay=wd))
@@ -195,6 +195,9 @@ def fake_run(root: Path, group: str, seed: int, wd: float, steps_to_target, test
         "final": {"val": {"acc": 1.0, "loss": 0.0}, "test": {"acc": test_acc, "loss": 0.1}},
     }
     (d / "metrics.json").write_text(json.dumps(metrics))
+    if train_curve is not None:  # {step: train acc}, written as eval rows of metrics.jsonl
+        rows = [{"step": 0, "train/loss": 1.0}] + [{"step": k, "eval/train_acc": v, "eval/val_acc": 0.0} for k, v in train_curve.items()]
+        (d / "metrics.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
 def test_mean_std():
@@ -222,6 +225,27 @@ def test_summarize_groups_and_stats(tmp_path):
     assert "| weight_decay |" in table
     assert "400 ± 141 (2/3)" in table
     assert "80.0 ± 10.0" in table and "(n=1)" in table
+
+
+def test_memorization_step_and_grokking_delay(tmp_path):
+    curve = {100: 0.5, 200: 0.995, 300: 0.98, 400: 1.0}  # first >= 0.99 at step 200
+    fake_run(tmp_path, "g", 0, 0.0, 1200, 1.0, curve)
+    fake_run(tmp_path, "g", 1, 0.0, 1600, 1.0, {100: 0.995})
+    fake_run(tmp_path, "g", 2, 0.0, None, 0.1, {100: 1.0})  # memorized, never generalized
+    summary, per_seed, _ = summarize(tmp_path)
+    (row,) = summary
+    assert [r["steps_to_train_acc"] for r in sorted(per_seed, key=lambda r: r["seed"])] == [200, 100, 100]
+    assert [r["grokking_delay"] for r in sorted(per_seed, key=lambda r: r["seed"])] == [1000, 1500, None]
+    assert row["n_train_reached"] == 3 and row["steps_to_train_acc_mean"] == pytest.approx(400 / 3)
+    assert row["n_delay"] == 2 and row["grokking_delay_mean"] == 1250
+    assert "1250 ± 354 (2/3)" in format_table(summary, [])
+    # a stricter threshold moves the memorization step; no metrics.jsonl gives None
+    summary, per_seed, _ = summarize(tmp_path, train_acc=0.999)
+    assert [r["steps_to_train_acc"] for r in sorted(per_seed, key=lambda r: r["seed"])] == [400, None, 100]
+    fake_run(tmp_path, "h", 0, 0.0, 100, 1.0)
+    summary, per_seed, _ = summarize(tmp_path)
+    h = next(r for r in per_seed if r["group"] == "h")
+    assert h["steps_to_train_acc"] is None and h["grokking_delay"] is None
 
 
 def test_summarize_refuses_mixed_configs(tmp_path):
