@@ -8,6 +8,8 @@ A spec looks like:
     grid:
       model.pos_encoding: [learned, sinusoidal, rope]
       data.order: [normal, reversed]
+    set:                       # optional: applied to every point, not part of point names
+      model.abacus: true
 
 Each grid point becomes configs/sweeps/<name>/<point>.yaml, a complete config
 that can be committed. Each (point, seed) is one run in runs/<name>/<point>/seed<k>/.
@@ -28,10 +30,11 @@ import itertools
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +51,7 @@ class SweepSpec:
     base: Path
     seeds: list[int]
     grid: dict[str, list[Any]]
+    fixed: dict[str, Any] = field(default_factory=dict)  # the spec's optional `set:` section
 
 
 @dataclass(frozen=True)
@@ -70,22 +74,28 @@ def load_spec(path: str | Path) -> SweepSpec:
     path = Path(path)
     with open(path, encoding="utf-8") as f:
         raw = yaml.safe_load(f)
-    unknown = set(raw) - {"name", "base", "seeds", "grid"}
+    unknown = set(raw) - {"name", "base", "seeds", "grid", "set"}
     if unknown:
         raise ValueError(f"{path}: unknown keys {sorted(unknown)}")
+    fixed = raw.get("set") or {}
+    if not isinstance(fixed, dict):
+        raise ValueError(f"{path}: set must map dotted keys to values")
     missing = {"name", "base", "seeds", "grid"} - set(raw)
     if missing:
         raise ValueError(f"{path}: missing keys {sorted(missing)}")
     grid = raw["grid"] or {}
     if not isinstance(grid, dict) or not all(isinstance(v, list) and v for v in grid.values()):
         raise ValueError(f"{path}: grid must map dotted keys to non-empty lists")
+    overlap = set(fixed) & set(grid)
+    if overlap:
+        raise ValueError(f"{path}: keys in both set and grid: {sorted(overlap)}")
     seeds = raw["seeds"]
     if not isinstance(seeds, list) or not seeds or len(set(seeds)) != len(seeds):
         raise ValueError(f"{path}: seeds must be a non-empty list without repeats")
     base = Path(raw["base"])
     if not base.is_absolute():
         base = REPO_ROOT / base
-    return SweepSpec(name=str(raw["name"]), base=base, seeds=[int(s) for s in seeds], grid=grid)
+    return SweepSpec(name=str(raw["name"]), base=base, seeds=[int(s) for s in seeds], grid=grid, fixed=fixed)
 
 
 def set_dotted(d: dict[str, Any], key: str, value: Any) -> None:
@@ -125,7 +135,7 @@ def expand(spec: SweepSpec) -> list[tuple[str, dict[str, Any]]]:
     for values in itertools.product(*(spec.grid[k] for k in keys)):
         overrides = dict(zip(keys, values))
         raw = deepcopy(base)
-        for k, v in overrides.items():
+        for k, v in (spec.fixed | overrides).items():
             set_dotted(raw, k, v)
         name = point_name(overrides)
         try:
@@ -179,14 +189,20 @@ def execute(runs: list[Run], runner: Callable[[Run], int] = run_subprocess, jobs
     todo = [r for r in runs if r.status != "done"]
     print(f"{len(runs)} runs: {len(runs) - len(todo)} done, {len(todo)} to run", flush=True)
     failed: list[Run] = []
+    lock = threading.Lock()  # one line per print, even with several worker threads
+
+    def say(msg: str) -> None:
+        with lock:
+            print(msg, flush=True)
 
     def one(r: Run) -> None:
-        print(f"start  {r.point} seed{r.seed}" + (" (resume)" if r.status == "partial" else ""), flush=True)
+        say(f"start  {r.point} seed{r.seed}" + (" (resume)" if r.status == "partial" else ""))
         code = runner(r)
         ok = code == 0 and r.status == "done"
-        print(f"{'done ' if ok else 'FAIL '}  {r.point} seed{r.seed}" + ("" if ok else f" (exit {code}, see {r.out_dir / 'train.log'})"), flush=True)
+        say(f"{'done ' if ok else 'FAIL '}  {r.point} seed{r.seed}" + ("" if ok else f" (exit {code}, see {r.out_dir / 'train.log'})"))
         if not ok:
-            failed.append(r)
+            with lock:
+                failed.append(r)
 
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         list(pool.map(one, todo))

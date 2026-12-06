@@ -1,0 +1,18 @@
+# Experiment 3b, arm A: randomized position ids (Ruoss et al., 2023).
+# Each sequence gets a sorted random subset of [0, 64) as its positions, fresh every training
+# step; eval sets use fixed per-set samples. NoPE is excluded (no positions to randomize);
+# Experiment 3's NoPE runs are the control.
+# 3 PEs x 2 orders x 3 seeds = 18 runs, 20k steps each.
+# Frozen 2026-12-06 before any Experiment 3b length results were seen.
+#
+#   python scripts/run_sweep.py configs/sweeps/exp3b_randpos.yaml --jobs 3
+#   python scripts/aggregate.py runs/exp3b_randpos
+name: exp3b_randpos
+base: configs/multidigit_add.yaml
+seeds: [0, 1, 2]
+grid:
+  model.pos_encoding: [learned, sinusoidal, rope]
+  data.order: [normal, reversed]
+set:
+  model.position_ids: random
+  model.max_position: 64

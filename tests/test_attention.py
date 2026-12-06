@@ -82,8 +82,8 @@ def test_sinusoidal_values():
 def test_sinusoidal_has_no_params_and_any_length():
     pe = SinusoidalPositionalEncoding(16)
     assert sum(p.numel() for p in pe.parameters()) == 0
-    assert pe(1000).shape == (1000, 16)
-    torch.testing.assert_close(pe(10), pe(20)[:10])
+    assert pe(torch.arange(1000)).shape == (1000, 16)
+    torch.testing.assert_close(pe(torch.arange(10)), pe(torch.arange(20))[:10])
 
 
 def test_sinusoidal_rejects_odd_dim():
@@ -93,9 +93,9 @@ def test_sinusoidal_rejects_odd_dim():
 
 def test_learned_raises_past_max_len():
     pe = LearnedPositionalEmbedding(12, 8)
-    assert pe(12).shape == (12, 8)
-    with pytest.raises(ValueError, match="max_len"):
-        pe(13)
+    assert pe(torch.arange(12)).shape == (12, 8)
+    with pytest.raises(ValueError, match="exceeds learned table"):
+        pe(torch.arange(13))
 
 
 def test_rotate_half():

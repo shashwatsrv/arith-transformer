@@ -30,10 +30,18 @@ def exact_match(logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
     return ok.all(dim=1)
 
 
-def take(data: dict[str, torch.Tensor], idx: torch.Tensor | slice) -> tuple[torch.Tensor, torch.Tensor]:
-    """Select rows and trim the shared padding columns to the longest selected sequence."""
+def take(
+    data: dict[str, torch.Tensor], idx: torch.Tensor | slice
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    """Select rows, trimmed to the longest selected sequence: inputs, targets, positions (None if contiguous)."""
     width = int(data["lengths"][idx].max())
-    return data["input_ids"][idx, :width], data["targets"][idx, :width]
+    pos = data["position_ids"][idx, :width] if "position_ids" in data else None
+    return data["input_ids"][idx, :width], data["targets"][idx, :width], pos
+
+
+def run_model(model: nn.Module, x: torch.Tensor, position_ids: torch.Tensor | None = None) -> torch.Tensor:
+    """Forward pass; position_ids are passed only when given (the baselines do not take them)."""
+    return model(x) if position_ids is None else model(x, position_ids=position_ids)
 
 
 @torch.no_grad()
@@ -49,9 +57,9 @@ def evaluate(
     n = data["input_ids"].shape[0]
     loss_sum, n_tokens, n_correct = 0.0, 0, 0
     for start in range(0, n, batch_size):
-        x, y = take(data, slice(start, start + batch_size))
+        x, y, pos = take(data, slice(start, start + batch_size))
         with autocast(x.device, amp_dtype):
-            logits = model(x)
+            logits = run_model(model, x, pos)
         logits = logits.float()
         loss_sum += F.cross_entropy(logits.flatten(0, 1), y.flatten(), ignore_index=IGNORE_INDEX, reduction="sum").item()
         n_tokens += int((y != IGNORE_INDEX).sum())
@@ -70,10 +78,14 @@ def greedy_generate(
     device: torch.device | str = "cpu",
     batch_size: int = 1024,
     amp_dtype: torch.dtype | None = None,
+    position_ids: Sequence[Sequence[int]] | None = None,
 ) -> list[list[int]]:
     """Greedy continuation of each prompt, up to and including <eos> (or max_new_tokens).
 
-    Prompts are grouped by length so no batch needs padding.
+    Prompts are grouped by length so no batch needs padding. With position_ids, each
+    prompt has its own positions for the whole sequence (at least prompt length +
+    max_new_tokens - 1); every step uses their prefix, exactly as a teacher-forced
+    pass over the full sequence would.
     """
     was_training = model.training
     model.eval()
@@ -86,10 +98,17 @@ def greedy_generate(
         for c in range(0, len(idxs), batch_size):
             chunk = idxs[c : c + batch_size]
             x = torch.tensor([list(prompts[i]) for i in chunk], dtype=torch.long, device=device)
+            pos = None
+            if position_ids is not None:
+                need = plen + max_new_tokens - 1
+                rows = [list(position_ids[i])[:need] for i in chunk]
+                if any(len(r) < need for r in rows):
+                    raise ValueError(f"position_ids must cover {need} positions per prompt")
+                pos = torch.tensor(rows, dtype=torch.long, device=device)
             done = torch.zeros(len(chunk), dtype=torch.bool, device=device)
             for _ in range(max_new_tokens):
                 with autocast(device, amp_dtype):
-                    nxt = model(x)[:, -1].argmax(-1)
+                    nxt = run_model(model, x, None if pos is None else pos[:, : x.shape[1]])[:, -1].argmax(-1)
                 nxt = torch.where(done, torch.full_like(nxt, pad_id), nxt)
                 x = torch.cat([x, nxt[:, None]], dim=1)
                 done |= nxt == eos_id
@@ -99,3 +118,58 @@ def greedy_generate(
                 out[i] = gen[: gen.index(eos_id) + 1] if eos_id in gen else gen
     model.train(was_training)
     return out
+
+
+def answer_diagnostics(
+    model: nn.Module,
+    data: dict[str, torch.Tensor],
+    eos_id: int,
+    pad_id: int,
+    batch_size: int = 1024,
+    amp_dtype: torch.dtype | None = None,
+) -> dict[str, float | list[float]]:
+    """Greedy-decode a collated set and describe the answers (supporting metrics only).
+
+    Each example is decoded for at most its own target length (longer output cannot be
+    an exact match), which keeps it within its own sampled positions.
+
+    gen_len_mean / target_len_mean: answer length in tokens, including <eos>.
+    pos_acc[j]: fraction of examples whose j-th answer token (in written order) is right,
+    over the examples whose target has a j-th token.
+    """
+    lengths = data["lengths"].tolist()
+    starts = data["prompt_len"].tolist()
+    inputs = data["input_ids"].tolist()
+    targets = data["targets"].tolist()
+    prompts = [row[:s] for row, s in zip(inputs, starts)]
+    answers = [t[s - 1 : n] for t, s, n in zip(targets, starts, lengths)]
+    positions = data["position_ids"].tolist() if "position_ids" in data else None
+    gen: list[list[int]] = [[] for _ in prompts]
+    by_alen: dict[int, list[int]] = defaultdict(list)
+    for i, a in enumerate(answers):
+        by_alen[len(a)].append(i)
+    for alen, idxs in by_alen.items():
+        out = greedy_generate(
+            model,
+            [prompts[i] for i in idxs],
+            alen,
+            eos_id,
+            pad_id,
+            data["input_ids"].device,
+            batch_size,
+            amp_dtype,
+            None if positions is None else [positions[i] for i in idxs],
+        )
+        for i, g in zip(idxs, out):
+            gen[i] = g
+    max_new = max(map(len, answers))
+    pos_acc = []
+    for j in range(max_new):
+        pairs = [(g[j] if j < len(g) else None, a[j]) for g, a in zip(gen, answers) if j < len(a)]
+        pos_acc.append(sum(p == t for p, t in pairs) / len(pairs))
+    return {
+        "exact": sum(g == a for g, a in zip(gen, answers)) / len(gen),
+        "gen_len_mean": sum(map(len, gen)) / len(gen),
+        "target_len_mean": sum(map(len, answers)) / len(answers),
+        "pos_acc": pos_acc,
+    }

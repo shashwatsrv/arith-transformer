@@ -1,6 +1,7 @@
 # Experiment 3: length generalization, positional encoding x digit order.
 # Train on 1-4 digit operands; headline evals at 6 digits (1.5x) and 8 digits (2x).
-# 3 PEs x 2 orders x 3 seeds = 18 runs. Add `none` to the PE list if NoPE joins the study.
+# 4 PEs (incl. none = NoPE) x 2 orders x 3 seeds = 24 runs, 20k steps each.
+# Frozen 2026-12-06 before any Experiment 3 results were seen.
 #
 #   python scripts/run_sweep.py configs/sweeps/exp3_length_gen.yaml --dry-run
 #   python scripts/run_sweep.py configs/sweeps/exp3_length_gen.yaml
@@ -9,5 +10,5 @@ name: exp3_length_gen
 base: configs/multidigit_add.yaml
 seeds: [0, 1, 2]
 grid:
-  model.pos_encoding: [learned, sinusoidal, rope]
+  model.pos_encoding: [learned, sinusoidal, rope, none]
   data.order: [normal, reversed]

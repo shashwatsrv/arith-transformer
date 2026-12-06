@@ -189,7 +189,7 @@ def test_teacher_forced_exact_match_equals_greedy_decoding(tmp_path):
     model.load_state_dict(torch.load(tmp_path / "ckpt.pt", weights_only=False)["model"])
     model.eval()
 
-    x, y = take(data, slice(None))
+    x, y, _ = take(data, slice(None))
     with torch.no_grad():
         tf = exact_match(model(x), y).tolist()
 

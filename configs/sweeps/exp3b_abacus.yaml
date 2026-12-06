@@ -1,0 +1,17 @@
+# Experiment 3b, arm B: Abacus embeddings (McLeish et al., 2024) on top of each PE.
+# A learned embedding of each digit's index within its own number (1 = first written digit,
+# 0 = non-digit), with a random per-sequence offset in [0, 16] during training, 0 at eval.
+# 4 PEs x 2 orders x 3 seeds = 24 runs, 20k steps each.
+# Frozen 2026-12-06 before any Experiment 3b length results were seen.
+#
+#   python scripts/run_sweep.py configs/sweeps/exp3b_abacus.yaml --jobs 3
+#   python scripts/aggregate.py runs/exp3b_abacus
+name: exp3b_abacus
+base: configs/multidigit_add.yaml
+seeds: [0, 1, 2]
+grid:
+  model.pos_encoding: [learned, sinusoidal, rope, none]
+  data.order: [normal, reversed]
+set:
+  model.abacus: true
+  model.abacus_max_offset: 16

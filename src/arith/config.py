@@ -51,6 +51,13 @@ class ModelConfig:
     max_len: int | None = None  # None: longest input across all train and eval sets
     dropout: float = 0.0
     tie_embeddings: bool = False
+    # Randomized position ids (Ruoss et al., 2023): each sequence gets a sorted random subset of
+    # [0, max_position) instead of 0..T-1, in training (fresh every step) and in eval (fixed seed).
+    position_ids: Literal["contiguous", "random"] = "contiguous"
+    max_position: int = 64
+    # Abacus embeddings (McLeish et al., 2024): digit-index-within-number embedding, addition only.
+    abacus: bool = False
+    abacus_max_offset: int = 16
 
 
 @dataclass

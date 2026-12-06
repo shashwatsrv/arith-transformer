@@ -84,6 +84,23 @@ def test_expand_applies_overrides(tmp_path):
     assert cfg.model.d_model == 16  # untouched base values survive
 
 
+def test_fixed_overrides_apply_everywhere_but_stay_out_of_names(tmp_path):
+    p = write_spec(tmp_path, grid={"optim.weight_decay": [0.0, 1.0]})
+    raw = yaml.safe_load(p.read_text())
+    raw["set"] = {"model.pos_encoding": "learned", "train.steps": 7}
+    p.write_text(yaml.safe_dump(raw, sort_keys=False))
+    points = expand(load_spec(p))
+    assert [n for n, _ in points] == ["weight_decay=0", "weight_decay=1"]
+    for _, cfg in points:
+        c = config_from_dict(cfg)
+        assert c.model.pos_encoding == "learned" and c.train.steps == 7
+
+    raw["set"] = {"optim.weight_decay": 0.5}
+    p.write_text(yaml.safe_dump(raw, sort_keys=False))
+    with pytest.raises(ValueError, match="both set and grid"):
+        load_spec(p)
+
+
 def test_expand_validates_every_point(tmp_path):
     spec = load_spec(write_spec(tmp_path, grid={"model.pos_encoding": ["rope", "alibi"]}))
     with pytest.raises(ValueError, match="pos_encoding=alibi"):

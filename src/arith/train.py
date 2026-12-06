@@ -21,6 +21,7 @@ import json
 import math
 import os
 import time
+import zlib
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -32,10 +33,11 @@ from torch import nn
 from .config import AdditionData, ModelConfig, ModularData, OptimConfig, RunConfig, load_config, save_config
 from .data.modular import format_modular, split_modular
 from .data.multidigit import format_addition, make_length_eval, make_splits
-from .data.tokenizer import Tokenizer, digit_tokenizer, modular_tokenizer
+from .data.tokenizer import DIGITS, Tokenizer, digit_tokenizer, modular_tokenizer
 from .data.torch_data import IGNORE_INDEX, ArithDataset, Collator
-from .evaluate import autocast, evaluate, take
+from .evaluate import answer_diagnostics, autocast, evaluate, run_model, take
 from .models.baselines import CausalMLP, LSTMBaseline
+from .models.positional import random_position_ids
 from .models.transformer import Transformer, TransformerConfig
 from .utils.logging import MetricLogger
 from .utils.seed import get_rng_state, set_rng_state, set_seed
@@ -67,10 +69,28 @@ def build_datasets(cfg: RunConfig) -> tuple[Tokenizer, dict[str, ArithDataset], 
     return tok, sets, final
 
 
-def to_tensors(ds: ArithDataset, pad_id: int, device: torch.device) -> dict[str, torch.Tensor]:
-    """Collate a whole (small) dataset once and keep it on the device."""
+def to_tensors(
+    ds: ArithDataset,
+    pad_id: int,
+    device: torch.device,
+    position_seed: int | None = None,
+    max_position: int = 64,
+) -> dict[str, torch.Tensor]:
+    """Collate a whole (small) dataset once and keep it on the device.
+
+    With position_seed, also store fixed randomized position ids (one sample per example),
+    so every evaluation of this set, for every model seed, sees the same positions.
+    """
     batch = Collator(pad_id)([ds[i] for i in range(len(ds))])
+    if position_seed is not None:
+        gen = torch.Generator().manual_seed(position_seed)
+        batch["position_ids"] = random_position_ids(batch["lengths"], batch["input_ids"].shape[1], max_position, gen)
     return {k: v.to(device) for k, v in batch.items()}
+
+
+def eval_position_seed(set_name: str, data_seed: int) -> int:
+    """Fixed per-set seed for randomized eval positions; independent of the model seed."""
+    return zlib.crc32(f"{set_name}/{data_seed}".encode())
 
 
 class EpochSampler:
@@ -103,10 +123,20 @@ class EpochSampler:
 # --- model and optimizer ----------------------------------------------------
 
 
-def build_model(m: ModelConfig, vocab_size: int, max_len: int) -> nn.Module:
+def build_model(m: ModelConfig, vocab_size: int, max_len: int, digit_ids: tuple[int, ...] | None = None) -> nn.Module:
+    """max_len: longest input sequence in any train or eval set. digit_ids: needed for Abacus."""
     if m.max_len is not None and m.max_len < max_len:
         raise ValueError(f"model.max_len={m.max_len} is shorter than the longest input ({max_len})")
     max_len = m.max_len or max_len
+    random_pos = m.position_ids == "random"
+    if (random_pos or m.abacus) and m.arch != "transformer":
+        raise ValueError("position_ids: random and abacus are only supported for arch: transformer")
+    if random_pos and m.pos_encoding == "none":
+        raise ValueError("position_ids: random has no effect with pos_encoding: none")
+    if random_pos and m.max_position < max_len:
+        raise ValueError(f"max_position={m.max_position} is shorter than the longest input ({max_len})")
+    if m.abacus and digit_ids is None:
+        raise ValueError("abacus embeddings need a digit vocabulary (task: addition)")
     if m.arch == "transformer":
         return Transformer(
             TransformerConfig(
@@ -116,9 +146,13 @@ def build_model(m: ModelConfig, vocab_size: int, max_len: int) -> nn.Module:
                 n_heads=m.n_heads,
                 d_mlp=m.d_mlp,
                 pos_encoding=m.pos_encoding,
-                max_len=max_len,
+                max_len=m.max_position if random_pos else max_len,
                 dropout=m.dropout,
                 tie_embeddings=m.tie_embeddings,
+                abacus=m.abacus,
+                digit_ids=digit_ids,
+                abacus_max_offset=m.abacus_max_offset,
+                abacus_size=max_len + m.abacus_max_offset + 1 if m.abacus else None,
             )
         )
     if m.arch == "mlp":
@@ -182,11 +216,23 @@ def train(
     amp_dtype = resolve_amp(t.amp, device)
 
     tok, datasets, final_names = build_datasets(cfg)
-    data = {name: to_tensors(ds, tok.pad_id, device) for name, ds in datasets.items()}
+    random_pos = cfg.model.position_ids == "random"
+    data_seed = cfg.data.data_seed
+    data = {
+        name: to_tensors(
+            ds,
+            tok.pad_id,
+            device,
+            position_seed=eval_position_seed(name, data_seed) if random_pos else None,
+            max_position=cfg.model.max_position,
+        )
+        for name, ds in datasets.items()
+    }
     max_len = max(int(d["lengths"].max()) for d in data.values())
     train_eval = {k: v[: t.max_train_eval] for k, v in data["train"].items()}
+    digit_ids = tuple(tok.token_to_id(d) for d in DIGITS) if cfg.task == "addition" else None
 
-    model = build_model(cfg.model, tok.vocab_size, max_len).to(device)
+    model = build_model(cfg.model, tok.vocab_size, max_len, digit_ids).to(device)
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     opt = make_optimizer(model, o)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, partial(lr_factor, warmup=o.warmup_steps, total=t.steps, min_ratio=o.min_lr_ratio))
@@ -243,9 +289,12 @@ def train(
     model.train()
     t0 = time.perf_counter()
     while step < t.steps:
-        x, y = take(data["train"], sampler.next().to(device))
+        idx = sampler.next().to(device)
+        x, y, pos = take(data["train"], idx)
+        if random_pos:  # fresh positions every step (global RNG, saved in checkpoints)
+            pos = random_position_ids(data["train"]["lengths"][idx], x.shape[1], cfg.model.max_position)
         with autocast(device, amp_dtype):
-            logits = model(x)
+            logits = run_model(model, x, pos)
         loss = F.cross_entropy(logits.float().flatten(0, 1), y.flatten(), ignore_index=IGNORE_INDEX)
         opt.zero_grad(set_to_none=True)
         scaler.scale(loss).backward()
@@ -273,6 +322,12 @@ def train(
     final = {name: evaluate(model, data[name], t.eval_batch_size, amp_dtype) for name in ["train", "val", *final_names]}
     logger.log(step, {f"final/{name}_{k}": v for name, m in final.items() for k, v in m.items()})
     logger.close()
+    # supporting metrics on the length sets: greedy answers' length and per-position accuracy
+    length_sets = [n for n in final_names if n.startswith("len")]
+    diagnostics = {
+        name: answer_diagnostics(model, data[name], tok.eos_id, tok.pad_id, t.eval_batch_size, amp_dtype)
+        for name in length_sets
+    }
     summary = {
         "task": cfg.task,
         "arch": cfg.model.arch,
@@ -284,6 +339,8 @@ def train(
         "train_time_s": round(elapsed, 2),
         "final": final,
     }
+    if diagnostics:
+        summary["diagnostics"] = diagnostics
     with open(out / "metrics.json", "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
     if verbose:

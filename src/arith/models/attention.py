@@ -44,14 +44,17 @@ class CausalSelfAttention(nn.Module):
         self.resid_drop = nn.Dropout(dropout)
         self.rope = rope
 
-    def forward(self, x: torch.Tensor, return_attn: bool = False):
-        """x: [B, T, d_model]. Returns [B, T, d_model], plus [B, H, T, T] weights if return_attn."""
+    def forward(self, x: torch.Tensor, positions: torch.Tensor | None = None, return_attn: bool = False):
+        """x: [B, T, d_model]; positions ([T] or [B, T]) are used only by RoPE.
+
+        Returns [B, T, d_model], plus [B, H, T, T] weights if return_attn.
+        """
         B, T, D = x.shape
         q, k, v = self.qkv(x).split(D, dim=-1)
         # [B, T, D] -> [B, H, T, head_dim]
         q, k, v = (t.view(B, T, self.n_heads, self.head_dim).transpose(1, 2) for t in (q, k, v))
         if self.rope is not None:
-            q, k = self.rope(q, k)
+            q, k = self.rope(q, k, positions)
 
         scores = (q @ k.transpose(-2, -1)).float() / math.sqrt(self.head_dim)
         future = torch.triu(torch.ones(T, T, dtype=torch.bool, device=x.device), diagonal=1)
