@@ -1,0 +1,27 @@
+# Pilot for Experiment 1, parameter-matched (~424k): does the lstm baseline train with the transformer's grokking setup
+# (train_frac 0.3, weight decay 1.0, constant LR, early stop)? Val only; not a reported result.
+task: modular
+data:
+  p: 97
+  train_frac: 0.3
+  data_seed: 0
+model:
+  arch: lstm
+  d_model: 156
+  n_layers: 2
+  dropout: 0.0
+optim:
+  lr: 1.0e-3
+  weight_decay: 1.0
+  betas: [0.9, 0.98]
+  warmup_steps: 10
+  min_lr_ratio: 1.0
+  grad_clip: 1.0
+train:
+  steps: 20000
+  batch_size: 512
+  amp: bf16
+  log_every: 50
+  eval_every: 100
+  ckpt_every: 5000
+  stop_after_target: 2000

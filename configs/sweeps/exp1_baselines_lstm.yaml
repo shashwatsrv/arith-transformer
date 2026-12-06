@@ -1,0 +1,28 @@
+# Experiment 1, LSTM arm: 2-layer LSTM, width 156.
+# Frozen 2026-12-07 (approved) before any Experiment 1 results were seen.
+#
+# Experiment 1 is three spec files that share the sweep name exp1_baselines, one per architecture,
+# so each can have its own size; they write to the same configs/sweeps/exp1_baselines/ and
+# runs/exp1_baselines/, and one aggregate call covers all three (point names include the arch).
+# Parameter-matched to the transformer (423,680): MLP hidden 336 -> 419,046; LSTM width 156 ->
+# 423,798. Each: 4 train fractions x 3 seeds = 12 runs (36 in all), weight decay 1.0, constant LR,
+# 50k-step budget, early stop 2000 steps after 95% val (as Experiment 2). Same hyperparameters for
+# every architecture (chosen for the transformer, not tuned per arch).
+# Matched pilots (train_frac 0.3, seed 0, val only, configs/pilots/baseline_pilot_*_matched.yaml):
+# MLP 95% val at step 7900 (train 99% at 600); LSTM at 10000 (train 99% at 1500).
+# Experiment 2 transformer at the same setting: 3200 +/- 1277.
+#
+#   for a in transformer mlp lstm; do python scripts/run_sweep.py configs/sweeps/exp1_baselines_$a.yaml --jobs 3; done
+#   python scripts/aggregate.py runs/exp1_baselines
+name: exp1_baselines
+base: configs/modular_add.yaml
+seeds: [0, 1, 2]
+grid:
+  model.arch: [lstm]
+  data.train_frac: [0.2, 0.3, 0.4, 0.5]
+set:
+  optim.weight_decay: 1.0
+  optim.min_lr_ratio: 1.0
+  train.steps: 50000
+  train.stop_after_target: 2000
+  model.d_model: 156
