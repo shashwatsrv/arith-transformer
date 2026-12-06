@@ -120,22 +120,19 @@ def greedy_generate(
     return out
 
 
-def answer_diagnostics(
+def greedy_answers(
     model: nn.Module,
     data: dict[str, torch.Tensor],
     eos_id: int,
     pad_id: int,
     batch_size: int = 1024,
     amp_dtype: torch.dtype | None = None,
-) -> dict[str, float | list[float]]:
-    """Greedy-decode a collated set and describe the answers (supporting metrics only).
+) -> tuple[list[list[int]], list[list[int]]]:
+    """Greedy-decode every example of a collated set: (generated answers, target answers).
 
-    Each example is decoded for at most its own target length (longer output cannot be
-    an exact match), which keeps it within its own sampled positions.
-
-    gen_len_mean / target_len_mean: answer length in tokens, including <eos>.
-    pos_acc[j]: fraction of examples whose j-th answer token (in written order) is right,
-    over the examples whose target has a j-th token.
+    Both include <eos> when present. Each example is decoded for at most its own target
+    length (longer output cannot be an exact match), which keeps it within its own
+    sampled positions; an answer without <eos> therefore ran at least that long.
     """
     lengths = data["lengths"].tolist()
     starts = data["prompt_len"].tolist()
@@ -162,6 +159,24 @@ def answer_diagnostics(
         )
         for i, g in zip(idxs, out):
             gen[i] = g
+    return gen, answers
+
+
+def answer_diagnostics(
+    model: nn.Module,
+    data: dict[str, torch.Tensor],
+    eos_id: int,
+    pad_id: int,
+    batch_size: int = 1024,
+    amp_dtype: torch.dtype | None = None,
+) -> dict[str, float | list[float]]:
+    """Greedy-decode a collated set and describe the answers (supporting metrics only).
+
+    gen_len_mean / target_len_mean: answer length in tokens, including <eos>.
+    pos_acc[j]: fraction of examples whose j-th answer token (in written order) is right,
+    over the examples whose target has a j-th token.
+    """
+    gen, answers = greedy_answers(model, data, eos_id, pad_id, batch_size, amp_dtype)
     max_new = max(map(len, answers))
     pos_acc = []
     for j in range(max_new):
