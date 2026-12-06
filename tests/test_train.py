@@ -157,7 +157,7 @@ def test_train_end_to_end(tmp_path):
     on_disk = json.loads((tmp_path / "metrics.json").read_text())
     assert on_disk == json.loads(json.dumps(summary))
     assert set(summary["final"]) == {"train", "val", "test"}
-    assert summary["n_params"] > 0 and summary["steps"] == 60
+    assert summary["n_params"] > 0 and summary["steps"] == 60 and not summary["stopped_early"]
     rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
     evals = [r for r in rows if "eval/train_loss" in r]
     assert [r["step"] for r in evals] == [0, 10, 20, 30, 40, 50, 60]
@@ -177,6 +177,35 @@ def test_resume_matches_uninterrupted_run(tmp_path):
     assert all(torch.equal(a[k], b[k]) for k in a)
     assert full["final"] == resumed["final"]
     assert full["steps_to_target_val_acc"] == resumed["steps_to_target_val_acc"]
+
+
+def test_early_stop_after_target(tmp_path):
+    # target 0.0 is met at the step-0 eval, so the run must stop exactly 25 steps later
+    cfg = tiny_modular(steps=100, target_val_acc=0.0, stop_after_target=25)
+    summary = train(cfg, seed=0, out_dir=tmp_path, verbose=False)
+    assert summary["steps_to_target_val_acc"] == 0
+    assert summary["steps"] == 25 and summary["stopped_early"]
+    assert torch.load(tmp_path / "ckpt.pt", weights_only=False)["step"] == 25
+    assert set(summary["final"]) == {"train", "val", "test"}
+
+
+def test_early_stop_never_triggers_before_target(tmp_path):
+    cfg = tiny_modular(steps=30, target_val_acc=1.01, stop_after_target=5)  # unreachable target
+    summary = train(cfg, seed=0, out_dir=tmp_path, verbose=False)
+    assert summary["steps_to_target_val_acc"] is None
+    assert summary["steps"] == 30 and not summary["stopped_early"]
+
+
+def test_resume_with_early_stop_matches_uninterrupted_run(tmp_path):
+    cfg = tiny_modular(steps=100, target_val_acc=0.0, stop_after_target=25)
+    full = train(cfg, seed=1, out_dir=tmp_path / "full", verbose=False)
+    train(cfg, seed=1, out_dir=tmp_path / "split", stop_at=12, verbose=False)
+    resumed = train(cfg, seed=1, out_dir=tmp_path / "split", resume=True, verbose=False)
+    assert resumed["steps"] == full["steps"] == 25
+    a = torch.load(tmp_path / "full" / "ckpt.pt", weights_only=False)["model"]
+    b = torch.load(tmp_path / "split" / "ckpt.pt", weights_only=False)["model"]
+    assert all(torch.equal(a[k], b[k]) for k in a)
+    assert full["final"] == resumed["final"]
 
 
 def test_teacher_forced_exact_match_equals_greedy_decoding(tmp_path):

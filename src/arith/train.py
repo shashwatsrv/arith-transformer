@@ -286,9 +286,12 @@ def train(
     if step == 0:
         run_eval()
 
+    def target_done() -> bool:
+        return t.stop_after_target is not None and steps_to_target is not None and step >= steps_to_target + t.stop_after_target
+
     model.train()
     t0 = time.perf_counter()
-    while step < t.steps:
+    while step < t.steps and not target_done():
         idx = sampler.next().to(device)
         x, y, pos = take(data["train"], idx)
         if random_pos:  # fresh positions every step (global RNG, saved in checkpoints)
@@ -309,7 +312,7 @@ def train(
             logger.log(step, {"train/loss": loss.item(), "train/grad_norm": grad_norm.item(), "train/lr": sched.get_last_lr()[0]})
         if step % t.eval_every == 0 or step == t.steps:
             run_eval()
-        if step % t.ckpt_every == 0 or step == t.steps or step == stop_at:
+        if step % t.ckpt_every == 0 or step == t.steps or step == stop_at or target_done():
             if device.type == "cuda":
                 torch.cuda.synchronize()
             elapsed += time.perf_counter() - t0
@@ -333,6 +336,7 @@ def train(
         "arch": cfg.model.arch,
         "seed": seed,
         "steps": step,
+        "stopped_early": step < t.steps,
         "target_val_acc": t.target_val_acc,
         "steps_to_target_val_acc": steps_to_target,
         "n_params": n_params,

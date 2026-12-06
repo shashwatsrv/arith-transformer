@@ -1,0 +1,27 @@
+# Experiment 2: grokking, weight decay x train fraction on (a + b) mod 97.
+# Frozen 2026-12-07 (approved) before any Experiment 2 results were seen.
+#
+# 4 weight decays x 4 train fractions x 3 seeds = 48 runs.
+# Constant LR after a 10-step warmup (min_lr_ratio 1.0): a cosine schedule ties the LR at any
+# step to the step budget, so late grokking would be confounded with LR decay.
+# Budget 50k steps; a run that has not reached 95% val by then counts as "not reached" (k/n).
+# Early stop 2000 steps after val first reaches 95% (val only), so cells that grok early do not
+# run the full budget. Final train/val/test accuracies are measured at the stopping step.
+# Pilot (wd 0.1, train_frac 0.2, constant LR, seed 0, val only): no grokking in 60k steps
+# (val acc 0.9 %, chance 1.0 %); train acc >= 99 % from step 300. 1151 s on its own.
+# Data split fixed by data_seed 0 for every seed; the split shuffles once, so smaller train
+# fractions are subsets of larger ones.
+#
+#   python scripts/run_sweep.py configs/sweeps/exp2_grokking.yaml --dry-run
+#   python scripts/run_sweep.py configs/sweeps/exp2_grokking.yaml --jobs 3
+#   python scripts/aggregate.py runs/exp2_grokking
+name: exp2_grokking
+base: configs/modular_add.yaml
+seeds: [0, 1, 2]
+grid:
+  optim.weight_decay: [0.0, 0.1, 0.3, 1.0]
+  data.train_frac: [0.2, 0.3, 0.4, 0.5]
+set:
+  optim.min_lr_ratio: 1.0
+  train.steps: 50000
+  train.stop_after_target: 2000

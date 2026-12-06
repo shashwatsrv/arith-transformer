@@ -82,6 +82,9 @@ class TrainConfig:
     eval_batch_size: int = 2_048
     max_train_eval: int = 5_000  # train accuracy is measured on at most this many examples
     target_val_acc: float = 0.95
+    # stop this many steps after val accuracy first reaches target_val_acc (None: run all steps).
+    # Decided on val only, so test and length sets still cannot steer training.
+    stop_after_target: int | None = None
 
 
 @dataclass
