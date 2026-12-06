@@ -60,10 +60,12 @@ class Collator:
         inputs = torch.full((len(batch), width), self.pad_id, dtype=torch.long)
         targets = torch.full((len(batch), width), IGNORE_INDEX, dtype=torch.long)
         prompt_len = torch.empty(len(batch), dtype=torch.long)
+        lengths = torch.empty(len(batch), dtype=torch.long)
         for i, (seq, start) in enumerate(batch):
             n = len(seq) - 1
             inputs[i, :n] = torch.tensor(seq[:-1])
             # target position j predicts seq[j + 1]; the answer begins at seq[start]
             targets[i, start - 1 : n] = torch.tensor(seq[start:])
             prompt_len[i] = start
-        return {"input_ids": inputs, "targets": targets, "prompt_len": prompt_len}
+            lengths[i] = n
+        return {"input_ids": inputs, "targets": targets, "prompt_len": prompt_len, "lengths": lengths}

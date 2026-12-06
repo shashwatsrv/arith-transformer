@@ -42,6 +42,7 @@ def test_collate_shift_pad_and_mask(setup):
         assert supervised == list(range(start - 1, n))
         assert y[i, start - 1 : n].tolist() == seq[start:]
         assert plen[i].item() == start
+        assert batch["lengths"][i].item() == n
 
 
 def test_supervised_targets_decode_to_answer(setup):
