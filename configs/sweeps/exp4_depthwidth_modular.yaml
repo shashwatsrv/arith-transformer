@@ -1,0 +1,26 @@
+# Experiment 4a: depth x width ablation of the transformer on (a + b) mod 97 (grokking setting).
+# Frozen 2026-12-07 (approved) before any Experiment 4 results were seen.
+#
+# n_layers [1, 2, 4] x d_model [64, 128, 256] x 3 seeds = 27 runs. 4 heads throughout (head dim
+# 16 / 32 / 64), MLP width 4 x d_model. Params from 63,552 (1 x 64) to 3,213,312 (4 x 256);
+# 2 x 128 is the Experiment 2 / 1 transformer (423,680), so that cell repeats them.
+# Setting fixed at Experiment 2's train_frac 0.3, weight decay 1.0 (3200 +/- 1277 steps there),
+# constant LR 1e-3 for every size (not re-tuned per size), 50k budget, early stop 2000 steps
+# after 95% val. Headline: steps to 95% val; supporting: steps to 99% train, delay, params, time.
+# Pilot (4 x 256, seed 0, val only, configs/pilots/depthwidth_pilot_modular_L4_d256.yaml):
+# 95% val at step 5700, train 99% at 600, 35 ms/step.
+#
+#   python scripts/run_sweep.py configs/sweeps/exp4_depthwidth_modular.yaml --jobs 3
+#   python scripts/aggregate.py runs/exp4_depthwidth_modular
+name: exp4_depthwidth_modular
+base: configs/modular_add.yaml
+seeds: [0, 1, 2]
+grid:
+  model.n_layers: [1, 2, 4]
+  model.d_model: [64, 128, 256]
+set:
+  data.train_frac: 0.3
+  optim.weight_decay: 1.0
+  optim.min_lr_ratio: 1.0
+  train.steps: 50000
+  train.stop_after_target: 2000

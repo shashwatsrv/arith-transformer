@@ -1,0 +1,21 @@
+# Experiment 4b: depth x width ablation of the transformer on multi-digit addition.
+# Frozen 2026-12-07 (approved) before any Experiment 4 results were seen.
+#
+# n_layers [1, 2, 4] x d_model [64, 128, 256] x 3 seeds = 27 runs on the project's default
+# multi-digit config unchanged otherwise (reversed digits, RoPE, train 1-4 digits, 20k steps,
+# cosine LR, no early stop), i.e. Experiment 3's rope/reversed cell (3 layers x 128) varied in
+# size. No early stop, so every run trains the same 20k steps before the length sets are scored.
+# Headlines: len6 / len8 accuracy and steps to 95% val; supporting: params, time, and
+# scripts/analyze.py failure modes on fresh probes. 4 heads throughout; LR not re-tuned per size.
+# Params from 52,032 (1 x 64) to 3,167,232 (4 x 256).
+# Timing pilot (4 x 256, 2000 steps, val only, configs/pilots/depthwidth_pilot_multidigit_L4_d256.yaml):
+# 36 ms/step on its own, i.e. ~12 min for 20k steps.
+#
+#   python scripts/run_sweep.py configs/sweeps/exp4_depthwidth_multidigit.yaml --jobs 3
+#   python scripts/aggregate.py runs/exp4_depthwidth_multidigit
+name: exp4_depthwidth_multidigit
+base: configs/multidigit_add.yaml
+seeds: [0, 1, 2]
+grid:
+  model.n_layers: [1, 2, 4]
+  model.d_model: [64, 128, 256]
