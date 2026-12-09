@@ -1,0 +1,40 @@
+# Experiment 6b: commutativity augmentation vs grokking speed on (a + b) mod 97.
+# Frozen 2026-12-09 (approved) before any Experiment 6b results were seen.
+#
+# Split by unordered pairs {a, b} (data.pairs: unordered; 4753 pairs), so (a, b) and (b, a) are
+# always in the same split and val/test never contain the swap of a train pair. train_frac is a
+# fraction of unordered pairs. Val and test hold both orders of their pairs and are identical for
+# both arms at a given train_frac.
+#   swap_train false: one order per train pair (seeded coin flip)
+#   swap_train true:  both orders of every train pair (same facts, about 2x the sequences)
+# 2 arms x 4 train fractions x 3 seeds = 24 runs. Same model and optimizer as the Experiment 2
+# wd 1.0 row: weight decay 1.0, constant LR, 50k-step budget, early stop 2000 steps after 95% val.
+#
+# Train sequences (data_seed 0):
+#   train_frac   0.15   0.2    0.3    0.4
+#   one order     713    951   1426   1901
+#   both orders  1411   1885   2820   3761
+# Two comparisons:
+#   same facts:      swap vs no swap at the same train_frac
+#   same sequences:  swap at 0.2 (1885) vs no swap at 0.4 (1901): half the facts, each seen twice
+# Reference only (different val set): Experiment 2 ordered split, wd 1.0, train_frac 0.2 (1882 train
+# sequences) 11333 +/- 1960 steps, 0.3 (2823) 3200 +/- 1277.
+#
+#   python scripts/run_sweep.py configs/sweeps/exp6b_commutativity.yaml --dry-run
+#   python scripts/run_sweep.py configs/sweeps/exp6b_commutativity.yaml --jobs 3
+#   python scripts/aggregate.py runs/exp6b_commutativity
+#   python scripts/fourier.py runs/exp6b_commutativity
+# Pilot (no swap, train_frac 0.15, seed 0, val only): no generalization in 50k steps (max val
+# 0.6 %, chance 1.0 %); train acc >= 99 % from step 200; 973 s. Kept in the grid as the low-data contrast.
+name: exp6b_commutativity
+base: configs/modular_add.yaml
+seeds: [0, 1, 2]
+grid:
+  data.swap_train: [false, true]
+  data.train_frac: [0.15, 0.2, 0.3, 0.4]
+set:
+  data.pairs: unordered
+  optim.weight_decay: 1.0
+  optim.min_lr_ratio: 1.0
+  train.steps: 50000
+  train.stop_after_target: 2000

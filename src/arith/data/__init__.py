@@ -1,4 +1,4 @@
-from .modular import Example, ModularSplits, all_pairs, encode_modular, format_modular, split_modular
+from .modular import Example, ModularSplits, all_pairs, encode_modular, format_modular, split_modular, split_modular_unordered, unordered_pairs
 from .multidigit import (
     DIGIT_ORDERS,
     AdditionSplits,
@@ -33,5 +33,7 @@ __all__ = [
     "parse_number",
     "sample_unique",
     "split_modular",
+    "split_modular_unordered",
     "to_digits",
+    "unordered_pairs",
 ]

@@ -2,7 +2,15 @@ import random
 
 import pytest
 
-from arith.data.modular import Example, all_pairs, encode_modular, format_modular, split_modular
+from arith.data.modular import (
+    Example,
+    all_pairs,
+    encode_modular,
+    format_modular,
+    split_modular,
+    split_modular_unordered,
+    unordered_pairs,
+)
 from arith.data.multidigit import (
     encode_addition,
     format_addition,
@@ -60,6 +68,51 @@ def test_modular_split_rejects_bad_fraction(bad):
 def test_modular_split_rejects_empty_heldout():
     with pytest.raises(ValueError):
         split_modular(3, 0.95, seed=0)  # 9 pairs -> 9 train, 0 held out
+
+
+def unordered(examples):
+    return {frozenset((e.a, e.b)) for e in examples}
+
+
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize("train_frac", [0.1, 0.3, 0.5])
+def test_unordered_split_keeps_both_orders_together(train_frac, swap):
+    p = 23
+    s = split_modular_unordered(p, train_frac, seed=0, swap_train=swap)
+    tr, va, te = unordered(s.train), unordered(s.val), unordered(s.test)
+    assert not (tr & va) and not (tr & te) and not (va & te)
+    assert tr | va | te == {frozenset(ab) for ab in unordered_pairs(p)}
+    assert len(tr) == round(train_frac * p * (p + 1) / 2)
+    assert all(e.c == (e.a + e.b) % p for e in s.train + s.val + s.test)
+    # val and test hold both orders: every ordered pair of their {a, b}
+    assert pairs(s.val) | pairs(s.test) == {(a, b) for a in range(p) for b in range(p) if frozenset((a, b)) not in tr}
+    n_diag = sum(e.a == e.b for e in s.train)
+    if swap:
+        assert pairs(s.train) == {(e.b, e.a) for e in s.train}
+        assert len(s.train) == 2 * len(tr) - n_diag
+    else:
+        assert len(s.train) == len(tr) == len(pairs(s.train))  # one order per pair
+        assert any(e.a < e.b for e in s.train) and any(e.a > e.b for e in s.train)
+
+
+def test_swap_adds_only_the_second_order():
+    a = split_modular_unordered(31, 0.3, seed=1)
+    b = split_modular_unordered(31, 0.3, seed=1, swap_train=True)
+    assert set(a.train) <= set(b.train) and unordered(a.train) == unordered(b.train)
+    assert a.val == b.val and a.test == b.test
+
+
+def test_unordered_split_nests_across_fractions():
+    small = split_modular_unordered(31, 0.2, seed=0)
+    large = split_modular_unordered(31, 0.4, seed=0)
+    assert set(small.train) <= set(large.train)
+
+
+def test_unordered_split_is_seeded_and_validated():
+    assert split_modular_unordered(31, 0.4, seed=1) == split_modular_unordered(31, 0.4, seed=1)
+    assert split_modular_unordered(31, 0.4, seed=1).train != split_modular_unordered(31, 0.4, seed=2).train
+    with pytest.raises(ValueError):
+        split_modular_unordered(11, 1.0, seed=0)
 
 
 def test_modular_encoding():

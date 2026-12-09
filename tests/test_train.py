@@ -6,6 +6,7 @@ import torch
 import yaml
 
 from arith.config import config_from_dict, load_config, save_config
+from arith.data.modular import split_modular_unordered
 from arith.data.multidigit import parse_number
 from arith.data.tokenizer import EOS
 from arith.evaluate import evaluate, exact_match, greedy_generate, take
@@ -255,3 +256,16 @@ def test_greedy_generate_stops_at_eos_and_at_budget():
     prompts = [[1, 5], [1, 5, 6, 7], [1]]
     assert greedy_generate(_ConstantModel(10, 2), prompts, 5, eos_id=2, pad_id=0) == [[2], [2], [2]]
     assert greedy_generate(_ConstantModel(10, 7), prompts, 3, eos_id=2, pad_id=0) == [[7, 7, 7]] * 3
+
+
+def test_swap_train_needs_unordered_pairs():
+    with pytest.raises(ValueError, match="swap_train"):
+        config_from_dict({"task": "modular", "data": {"swap_train": True}})
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_build_datasets_unordered(swap):
+    cfg = config_from_dict({"task": "modular", "data": {"p": 13, "train_frac": 0.4, "pairs": "unordered", "swap_train": swap}})
+    _, sets, final = build_datasets(cfg)
+    s = split_modular_unordered(13, 0.4, 0, swap)
+    assert len(sets["train"]) == len(s.train) and len(sets["val"]) == len(s.val) and final == ["test"]

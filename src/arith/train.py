@@ -31,7 +31,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from .config import AdditionData, ModelConfig, ModularData, OptimConfig, RunConfig, load_config, save_config
-from .data.modular import format_modular, split_modular
+from .data.modular import format_modular, split_modular, split_modular_unordered
 from .data.multidigit import format_addition, make_length_eval, make_splits
 from .data.tokenizer import DIGITS, Tokenizer, digit_tokenizer, modular_tokenizer
 from .data.torch_data import IGNORE_INDEX, ArithDataset, Collator
@@ -51,7 +51,10 @@ def build_datasets(cfg: RunConfig) -> tuple[Tokenizer, dict[str, ArithDataset], 
     if cfg.task == "modular":
         assert isinstance(d, ModularData)
         tok = modular_tokenizer(d.p)
-        s = split_modular(d.p, d.train_frac, d.data_seed)
+        if d.pairs == "unordered":
+            s = split_modular_unordered(d.p, d.train_frac, d.data_seed, d.swap_train)
+        else:
+            s = split_modular(d.p, d.train_frac, d.data_seed)
         sets = {name: ArithDataset.from_examples(tok, exs, format_modular) for name, exs in (("train", s.train), ("val", s.val), ("test", s.test))}
         return tok, sets, ["test"]
 

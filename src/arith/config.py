@@ -25,6 +25,15 @@ class ModularData:
     p: int = 97
     train_frac: float = 0.3
     data_seed: int = 0
+    # ordered: split the p*p ordered pairs (a, b) and (b, a) independently.
+    # unordered: split the {a, b} pairs, so both orders share a split; train_frac counts {a, b}.
+    pairs: Literal["ordered", "unordered"] = "ordered"
+    # unordered only: train on both orders of every train pair (commutativity augmentation)
+    swap_train: bool = False
+
+    def __post_init__(self):
+        if self.swap_train and self.pairs != "unordered":
+            raise ValueError("data.swap_train needs data.pairs: unordered (swapped pairs could be in val/test)")
 
 
 @dataclass
