@@ -151,7 +151,10 @@ def analyze_run(
     n_per_probe: int = 1000,
     device: str = "auto",
     digits: tuple[int, ...] = PROBE_DIGITS,
+    force_length: bool = False,
 ) -> dict[str, Any]:
+    """force_length: decode every answer at exactly its target length (<eos> blocked until then),
+    to separate errors in when to stop from errors in the digits themselves."""
     run_dir = Path(run_dir)
     cfg: RunConfig = load_config(run_dir / "config.yaml")
     if cfg.task != "addition":
@@ -173,12 +176,12 @@ def analyze_run(
     model.eval()
 
     random_pos = cfg.model.position_ids == "random"
-    result: dict[str, Any] = {"probe_digits": list(digits), "n_per_probe": n_per_probe, "probes": {}}
+    result: dict[str, Any] = {"probe_digits": list(digits), "n_per_probe": n_per_probe, "force_length": force_length, "probes": {}}
     for k, exs in probes.items():
         ds = ArithDataset.from_examples(tok, exs, fmt)
         seed = eval_position_seed(f"probe{k}", d.data_seed) if random_pos else None
         data = to_tensors(ds, tok.pad_id, dev, seed, cfg.model.max_position)
-        gen, target = greedy_answers(model, data, tok.eos_id, tok.pad_id, cfg.train.eval_batch_size, amp_dtype)
+        gen, target = greedy_answers(model, data, tok.eos_id, tok.pad_id, cfg.train.eval_batch_size, amp_dtype, force_length)
         records = [
             example_record(e, tok.decode(g), tok.decode(t), d.order, d.max_digits)
             for e, g, t in zip(exs, gen, target)
@@ -199,22 +202,26 @@ def pct(xs: list[float]) -> str:
     return f"{m:.1f} ± {s:.1f}"
 
 
-def group_runs(root: Path) -> dict[str, list[dict[str, Any]]]:
-    """analysis.json of every run under root, grouped by point (the run directory's parent)."""
+def group_runs(root: Path, name: str = "analysis.json") -> dict[str, list[dict[str, Any]]]:
+    """<name> of every run under root, grouped by point (the run directory's parent)."""
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for f in sorted(root.rglob("analysis.json")):
+    for f in sorted(root.rglob(name)):
         groups[f.parent.parent.name].append(json.loads(f.read_text(encoding="utf-8")))
     return dict(groups)
 
 
-def report(root: Path, show_digits: tuple[int, ...] = (6, 8)) -> str:
+def report(root: Path, show_digits: tuple[int, ...] = (6, 8), name: str = "analysis.json") -> str:
     """Markdown tables, mean ± std over seeds, for one sweep directory."""
-    groups = group_runs(root)
+    groups = group_runs(root, name)
     if not groups:
-        return f"no analysis.json under {root}\n"
+        return f"no {name} under {root}\n"
     digits = groups[next(iter(groups))][0]["probe_digits"]
     seeds = {g: len(rs) for g, rs in groups.items()}
-    out = [f"# Error analysis: {root.name}", "",
+    forced = groups[next(iter(groups))][0].get("force_length", False)
+    out = [f"# Error analysis: {root.name}" + (" (forced answer length)" if forced else ""), "",
+           *(["Diagnostic decoding: <eos> is blocked until the answer has its target length, then forced,",
+              "so 'short' and 'long' cannot occur. Every digit is still the model's own greedy choice.", ""]
+             if forced else []),
            f"Probe sets: {groups[next(iter(groups))][0]['n_per_probe']} problems per digit count, both operands",
            "exactly d digits, disjoint from train/val/test and the headline len sets. Mean ± std over seeds",
            "(seed counts per row). Digit indices are by significance: d0 = units.", ""]
@@ -257,16 +264,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--digits", type=int, nargs="+", default=list(PROBE_DIGITS), help="operand digit counts to probe")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--force", action="store_true", help="recompute existing analysis.json")
+    ap.add_argument("--forced-length", action="store_true",
+                    help="decode at exactly the target length; writes analysis_forced.json / analysis_forced.md")
     args = ap.parse_args(argv)
+    stem = "analysis_forced" if args.forced_length else "analysis"
     for root in map(Path, args.roots):
         for run in find_runs(root):
-            out = run / "analysis.json"
+            out = run / f"{stem}.json"
             if out.exists() and not args.force:
                 continue
-            result = analyze_run(run, args.n, args.device, tuple(args.digits))
+            result = analyze_run(run, args.n, args.device, tuple(args.digits), args.forced_length)
             out.write_text(json.dumps(result, indent=1), encoding="utf-8")
             print(f"analyzed {run.relative_to(root.parent)}", flush=True)
-        md = report(root, tuple(d for d in (6, 8) if d in args.digits))
-        (root / "analysis.md").write_text(md, encoding="utf-8")
-        print(f"wrote {root / 'analysis.md'}", flush=True)
+        md = report(root, tuple(d for d in (6, 8) if d in args.digits), f"{stem}.json")
+        (root / f"{stem}.md").write_text(md, encoding="utf-8")
+        print(f"wrote {root / f'{stem}.md'}", flush=True)
     return 0

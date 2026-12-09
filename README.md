@@ -32,7 +32,8 @@ digits; training uses 1-4 digit operands), and steps until validation accuracy r
   than the swapped copy of a known one.
 - **No setting generalizes to longer numbers.** 6- and 8-digit accuracy is 0% in almost every
   cell, across 4 positional encodings, 2 digit orders, randomized positions, Abacus embeddings and
-  a 60x range of model sizes. Answers stop at about the training length.
+  a 60x range of model sizes. Answers do stop early, but forcing the correct length barely helps
+  (6-digit exact match stays at or below 1.8% in all but one cell): the digits themselves break.
 
 ## Experiments
 
@@ -104,6 +105,19 @@ val, test and headline set):
 - RoPE + reversed at 6 digits gets the units digit right 100% of the time, the tens 66%, the
   hundreds 16%. Digits that receive a carry score 12.8 ± 9.4%, against 41.7 ± 10.4% without one.
 
+**Forced-length decoding.** To separate *when to stop* from *which digits to write*, the same
+probes are decoded with `<eos>` blocked until the answer has its target length (then forced);
+every digit is still the model's own choice. Across all 93 multi-digit runs:
+
+- At 6 digits, forced exact match is at or below 1.8% in every cell except randomized positions +
+  sinusoidal + reversed, 12.6 ± 15.1 (12.2 ± 14.6 unforced). At 8 digits it is 0.0 everywhere.
+- The largest gain is Abacus, no PE + reversed at 5 digits: 30.8 ± 21.6 to 42.0 ± 40.5.
+- RoPE + reversed at 6 digits keeps the same per-digit accuracy (tens 66%, hundreds 17%,
+  thousands 10%), although those positions are inside the trained range.
+
+So early stopping is a symptom, not the cause: with longer operands the digit computation itself
+fails, most likely because matching digits of the two operands sit further apart than in training.
+
 ### 6. Fourier analysis and commutativity
 
 **6a.** Energy of the residue embeddings over the 48 frequencies of Z_97:
@@ -145,6 +159,7 @@ PYTHONPATH=src python -m arith.train --config configs/modular_add.yaml --seed 0
 python scripts/run_sweep.py configs/sweeps/exp2_grokking.yaml --jobs 3
 python scripts/aggregate.py runs/exp2_grokking         # summary.md / summary.csv
 python scripts/analyze.py runs/exp3_length_gen         # error analysis (addition runs)
+python scripts/analyze.py runs/exp3_length_gen --forced-length   # same, answer length forced
 python scripts/fourier.py runs/exp2_grokking           # Fourier analysis (modular runs)
 python scripts/make_plots.py                           # figures/
 ```

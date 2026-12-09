@@ -27,8 +27,9 @@ Findings:
   but at a fixed number of sequences new facts beat swapped copies.
 - No configuration generalizes to longer numbers. Accuracy at 6 and 8 digits is 0% in nearly
   every cell across 4 positional encodings, 2 digit orders, randomized position ids, Abacus
-  embeddings and a 60x range of model sizes. Error analysis shows models end their answers at
-  about the training length and fail on digits beyond it.
+  embeddings and a 60x range of model sizes. Models do end their answers too early, but forcing
+  the correct answer length leaves 6-digit exact match at or below 1.8% in all but one cell: the
+  digit computation itself fails on longer operands, even at digit positions seen in training.
 
 ## 1. Setup
 
@@ -206,7 +207,7 @@ per-digit correctness aligned from the units digit; and whether each digit recei
 - **Failure starts one digit past training.** Exact match at 5 digits is 0% in all eight
   Experiment 3 cells, against 96-100% at 3-4 digits.
 - **Answers end too early.** At 6 digits, 93.8-100% of Experiment 3 answers are too short.
-- **Digits beyond the training range are wrong.** RoPE + reversed at 6 digits gets the units digit
+- **Digits are wrong, even inside the trained range.** RoPE + reversed at 6 digits gets the units digit
   right 100% of the time, the tens 66%, the hundreds 16%. Digits that receive a carry are right
   12.8 ± 9.4% of the time, against 41.7 ± 10.4% without one.
 - **Randomized positions fix the length, not the digits.** Sinusoidal + reversed with randomized
@@ -220,9 +221,40 @@ per-digit correctness aligned from the units digit; and whether each digit recei
   the low four digits are all right in at most 28.5 ± 9.1% of 5-digit problems (2 layers,
   width 64), and the narrowest models keep the units digit best (100% at 6 digits for width 64).
 
-Two hypotheses are consistent with this: the end-of-answer decision is tied to the lengths seen in
-training, and the model has no learned procedure for digit positions it never saw. A follow-up
-would need to be designed from validation and probe sets only.
+Two causes fit these numbers: the end-of-answer decision may be tied to the lengths seen in
+training, or the digit computation itself may fail on longer operands. Short answers alone cannot
+tell them apart, because a short answer also scores its missing digits as wrong.
+
+### Forced-length decoding
+
+To separate the two, every run was decoded again on the same probes with `<eos>` masked out until
+the answer reaches its target length, and forced there. Nothing else changes: every digit is still
+the model's own greedy choice, so an answer that was already exact stays exact. This is a
+diagnostic, not a decoding method (it uses the true answer length). Over all 93 multi-digit runs
+(Experiments 3, 3b and 4):
+
+| setting | 6 digits, free | 6 digits, forced length |
+|---|---|---|
+| RoPE + reversed (Experiment 3) | 0.0 | 0.0 |
+| Abacus, no PE + reversed | 0.4 ± 0.5 | 1.8 ± 1.7 |
+| randomized positions, sinusoidal + reversed | 12.2 ± 14.6 | 12.6 ± 15.1 |
+| every other cell | <= 0.1 | <= 1.8 |
+
+- At 8 digits, forced exact match is 0.0 in every cell.
+- The largest gain anywhere is Abacus (no PE + reversed) at 5 digits, 30.8 ± 21.6 to
+  42.0 ± 40.5, within its seed spread.
+- RoPE + reversed at 6 digits has the same per-digit accuracy with and without forcing: units
+  100 / 100%, tens 66 / 66%, hundreds 16 / 17%, thousands 6 / 10%. The tens to thousands are
+  positions trained on constantly, yet all four low digits are right in only 1.3 ± 1.5% of forced
+  answers. Most other cells sit near chance (about 10% per digit).
+
+**Early stopping is a symptom, not the cause.** With longer operands the model computes the
+digits wrongly, including digits at positions it was trained on. The most likely mechanism is
+alignment: in either digit order, the distance between matching digits of the two operands grows
+with operand length, so a longer number puts them further apart than any training example. A
+follow-up should therefore target alignment, for example position ids tied to digit significance,
+not the stop decision. It would need to be designed from validation and probe sets only and
+reported as a follow-up, since the probes span the same lengths as the headline sets.
 
 ## 7. Experiment 6: Fourier analysis and commutativity
 

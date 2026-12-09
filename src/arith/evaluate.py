@@ -79,6 +79,7 @@ def greedy_generate(
     batch_size: int = 1024,
     amp_dtype: torch.dtype | None = None,
     position_ids: Sequence[Sequence[int]] | None = None,
+    force_length: bool = False,
 ) -> list[list[int]]:
     """Greedy continuation of each prompt, up to and including <eos> (or max_new_tokens).
 
@@ -86,6 +87,10 @@ def greedy_generate(
     prompt has its own positions for the whole sequence (at least prompt length +
     max_new_tokens - 1); every step uses their prefix, exactly as a teacher-forced
     pass over the full sequence would.
+
+    force_length (a diagnostic, not a decoding method): <eos> is masked out for the first
+    max_new_tokens - 1 steps and forced at the last one, so every output is exactly
+    max_new_tokens long. Every other token is still the model's own argmax.
     """
     was_training = model.training
     model.eval()
@@ -106,9 +111,14 @@ def greedy_generate(
                     raise ValueError(f"position_ids must cover {need} positions per prompt")
                 pos = torch.tensor(rows, dtype=torch.long, device=device)
             done = torch.zeros(len(chunk), dtype=torch.bool, device=device)
-            for _ in range(max_new_tokens):
+            for step in range(max_new_tokens):
                 with autocast(device, amp_dtype):
-                    nxt = run_model(model, x, None if pos is None else pos[:, : x.shape[1]])[:, -1].argmax(-1)
+                    logits = run_model(model, x, None if pos is None else pos[:, : x.shape[1]])[:, -1].float()
+                if force_length and step < max_new_tokens - 1:
+                    logits[:, eos_id] = float("-inf")
+                nxt = logits.argmax(-1)
+                if force_length and step == max_new_tokens - 1:
+                    nxt = torch.full_like(nxt, eos_id)
                 nxt = torch.where(done, torch.full_like(nxt, pad_id), nxt)
                 x = torch.cat([x, nxt[:, None]], dim=1)
                 done |= nxt == eos_id
@@ -127,12 +137,14 @@ def greedy_answers(
     pad_id: int,
     batch_size: int = 1024,
     amp_dtype: torch.dtype | None = None,
+    force_length: bool = False,
 ) -> tuple[list[list[int]], list[list[int]]]:
     """Greedy-decode every example of a collated set: (generated answers, target answers).
 
     Both include <eos> when present. Each example is decoded for at most its own target
     length (longer output cannot be an exact match), which keeps it within its own
     sampled positions; an answer without <eos> therefore ran at least that long.
+    With force_length, every answer is exactly its target length (see greedy_generate).
     """
     lengths = data["lengths"].tolist()
     starts = data["prompt_len"].tolist()
@@ -156,6 +168,7 @@ def greedy_answers(
             batch_size,
             amp_dtype,
             None if positions is None else [positions[i] for i in idxs],
+            force_length,
         )
         for i, g in zip(idxs, out):
             gen[i] = g

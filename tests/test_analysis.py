@@ -158,3 +158,26 @@ def test_main_writes_analysis_and_report(tmp_path):
     md = (tmp_path / "sweep" / "analysis.md").read_text(encoding="utf-8")
     assert "| pt | 2 |" in md and "Exact match % by operand digits" in md
     assert report(tmp_path / "nothing").startswith("no analysis.json")
+
+
+def test_forced_length_never_lowers_exact_match(tmp_path):
+    cfg = small_cfg()
+    run = tmp_path / "seed0"
+    train(cfg, seed=0, out_dir=run, verbose=False)
+    free = analyze_run(run, n_per_probe=100, device="cpu", digits=(2, 3))
+    forced = analyze_run(run, n_per_probe=100, device="cpu", digits=(2, 3), force_length=True)
+    assert forced["force_length"] and not free["force_length"]
+    for k in ("2", "3"):
+        assert forced["probes"][k]["outcome"]["right"] == pytest.approx(1.0)
+        # an answer that was exact already had the right length, so forcing cannot change it
+        assert forced["probes"][k]["exact"] >= free["probes"][k]["exact"]
+
+
+def test_main_forced_length_writes_separate_files(tmp_path):
+    cfg = small_cfg()
+    cfg.train.steps = 50
+    train(cfg, seed=0, out_dir=tmp_path / "sweep" / "pt" / "seed0", verbose=False)
+    assert main([str(tmp_path / "sweep"), "--n", "20", "--digits", "2", "3", "--device", "cpu", "--forced-length"]) == 0
+    assert (tmp_path / "sweep" / "pt" / "seed0" / "analysis_forced.json").exists()
+    assert not (tmp_path / "sweep" / "pt" / "seed0" / "analysis.json").exists()
+    assert "forced answer length" in (tmp_path / "sweep" / "analysis_forced.md").read_text(encoding="utf-8")

@@ -269,3 +269,11 @@ def test_build_datasets_unordered(swap):
     _, sets, final = build_datasets(cfg)
     s = split_modular_unordered(13, 0.4, 0, swap)
     assert len(sets["train"]) == len(s.train) and len(sets["val"]) == len(s.val) and final == ["test"]
+
+
+def test_greedy_generate_force_length():
+    prompts = [[1, 5], [1, 5, 6, 7], [1]]
+    # a model that always wants to stop: <eos> is blocked, so it falls back to its next-best token
+    assert greedy_generate(_ConstantModel(10, 2), prompts, 4, eos_id=2, pad_id=0, force_length=True) == [[0, 0, 0, 2]] * 3
+    # a model that never stops gets <eos> forced at the budget
+    assert greedy_generate(_ConstantModel(10, 7), prompts, 3, eos_id=2, pad_id=0, force_length=True) == [[7, 7, 2]] * 3
