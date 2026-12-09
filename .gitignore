@@ -5,3 +5,4 @@ wandb/
 checkpoints/
 *.pt
 PROJECT_STATUS.md
+CLAUDE.md
